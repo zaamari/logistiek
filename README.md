@@ -22,6 +22,11 @@ Eerste keer (of op een nieuwe pc): `pip install -r requirements.txt`
 - **Meerdere dagen** (alleen via de API, voor Houtenhak): met `days` (bijv. `["zaterdag", "zondag"]`) is elke dag een eigen voertuig.
   Een bestelling met `day` moet op die dag; de rest verdeelt de planner zo dat de dagen ongeveer even lang zijn.
   Kratten van één bestelling blijven op dezelfde dag.
+- **Zelf ingedeeld** (alleen via de API, `POST /api/times`, voor Houtenhak): dezelfde vraag als `/api/plan`, plus `trips`:
+  per dag een lijst ritten, elke rit de bestelling-id's in de volgorde van rijden, bijv. `[[["a", "b"], ["c"]]]`.
+  De planner verschuift niets en rekent alleen de tijden uit (tussen twee ritten laden in de loods, niet splitsen).
+  Elke bestelling moet precies één keer voorkomen. Een rit met meer kratten dan past geeft een waarschuwing.
+  De uitkomst heeft dezelfde vorm als bij `/api/plan`, met `manual: true` en twee gelijke scenario's.
 - **Tijdvensters:** ingevulde vensters zijn harde afspraken. Voor klanten zonder venster stelt de planner een venster van 2 uur voor.
 
 Alle waarden zijn aan te passen onder *Instellingen*.

@@ -242,6 +242,30 @@ def solve(orders: list[Order], travel: list[list[int]], p: Params, split_ids: se
     return plans
 
 
+def fixed(orders: list[Order], travel: list[list[int]], p: Params, days: list[list[list[int]]]) -> list[dict]:
+    """Zelf ingedeelde ritten: niets optimaliseren, alleen de tijden uitrekenen.
+
+    `days` = per dag de ritten in volgorde, elke rit een lijst met indexen in `orders` in de volgorde van
+    rijden. Tussen twee ritten wordt in de loods geladen. Een bestelling gaat in zijn geheel mee (niet
+    gesplitst), ook als een rit dan meer dan `capacity` kratten heeft; dat meldt planner.plan.
+    """
+    m = _Model(orders, travel, p, set())
+    used = {oi: 0 for oi in range(len(orders))}
+    reloads = iter(m.reload_nodes)
+    plans = []
+    for trips in days:
+        sequence: list[tuple] = []
+        for k, trip in enumerate(trips):
+            if k:
+                sequence.append(("reload",))
+            sequence.extend(("stop", oi, orders[oi].crates) for oi in trip)
+        nodes = m._sequence_nodes(sequence, used, reloads)
+        if nodes is None:
+            raise RuntimeError("Deze indeling kan niet: staat er een bestelling dubbel in?")
+        plans.append(_itinerary(m, nodes))
+    return plans
+
+
 def _itinerary(m: _Model, nodes: list[int]) -> dict:
     """Bouw ritten en tijden op uit de knoopvolgorde (zo vroeg mogelijk rijden)."""
     p, orders, travel = m.p, m.orders, m.travel
