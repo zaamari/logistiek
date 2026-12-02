@@ -75,6 +75,18 @@ def make_plan(body: dict):
         raise HTTPException(422, str(e))
 
 
+@app.post("/api/times")
+def make_times(body: dict):
+    """Zelf ingedeelde ritten (`trips`, zie planner.plan): alleen de tijden uitrekenen."""
+    try:
+        return planner.plan(body.get("orders", []), {**get_settings(), **body.get("settings", {})},
+                            trips=body.get("trips") or [])
+    except planner.PlanError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(422, str(e))
+
+
 @app.post("/api/import")
 async def import_excel(file: UploadFile):
     try:

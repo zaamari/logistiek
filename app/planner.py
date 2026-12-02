@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode
 
 from . import geo
-from .solver import LOODS_LOC, START_LOC, Order, Params, solve
+from .solver import LOODS_LOC, START_LOC, Order, Params, fixed, solve
 
 WINDOW_LENGTH = 120     # minuten, voorgesteld tijdvenster
 WINDOW_STEP = 30        # vensters beginnen op hele of halve uren
@@ -68,9 +68,13 @@ def _maps_url(addresses: list[str]) -> str:
     return "https://www.google.com/maps/dir/?" + urlencode(query)
 
 
-def plan(orders_in: list[dict], settings: dict) -> dict:
+def plan(orders_in: list[dict], settings: dict, trips: list | None = None) -> dict:
     """Planning voor één dag, of met `settings["days"]` (bijv. ["zaterdag", "zondag"]) verdeeld over
-    meerdere dagen. Een bestelling met `day` gaat dan verplicht op die dag."""
+    meerdere dagen. Een bestelling met `day` gaat dan verplicht op die dag.
+
+    Met `trips` heeft iemand de ritten zelf ingedeeld: per dag een lijst ritten, elke rit een lijst met
+    bestelling-id's in de volgorde van rijden. Dan rekent de planner alleen de tijden uit (zie solver.fixed);
+    de uitkomst heeft dezelfde vorm, met `manual: true` en één scenario."""
     p = _params(settings)
     day_names = [str(d).strip().lower() for d in (settings.get("days") or [])] or [None]
     if len(day_names) > 3 or len(set(day_names)) != len(day_names):
@@ -127,6 +131,8 @@ def plan(orders_in: list[dict], settings: dict) -> dict:
     warnings = []
     if source != "osrm":
         warnings.append("Routedienst niet bereikbaar: reistijden zijn geschat op basis van afstand.")
+    if trips is not None:
+        return _fixed_result(orders, points, travel, p, day_names, trips, source, warnings, start_address, loods_address)
     for o in orders:
         if o.crates > p.capacity:
             warnings.append(f"{o.name} heeft {o.crates} kratten (meer dan {p.capacity}) en wordt altijd gesplitst.")
@@ -155,16 +161,7 @@ def plan(orders_in: list[dict], settings: dict) -> dict:
         message = f"Met splitsen ben je {_minutes(saving)} min eerder klaar. Vraag aan: {names}."
 
     return {
-        "source": source,
-        "warnings": warnings,
-        "points": {
-            "start": {**points[0], "address": start_address},
-            "loods": {**points[1], "address": loods_address},
-        },
-        "orders": [{
-            "id": o.id, "name": o.name, "address": o.address, "crates": o.crates, "split": o.split,
-            "label": points[o.loc]["label"], "lat": points[o.loc]["lat"], "lon": points[o.loc]["lon"],
-        } for o in orders],
+        **_base(source, warnings, points, orders, start_address, loods_address),
         "scenarios": {
             "nosplit": _scenario(nosplit, day_names, orders, points, p, start_address, loods_address),
             "split": _scenario(split, day_names, orders, points, p, start_address, loods_address),
@@ -175,6 +172,69 @@ def plan(orders_in: list[dict], settings: dict) -> dict:
             "reloads_saved": sum(d["reloads"] for d in nosplit) - sum(d["reloads"] for d in split),
             "ask": ask,
             "message": message,
+        },
+    }
+
+
+def _base(source, warnings, points, orders, start_address, loods_address) -> dict:
+    """Wat elke uitkomst heeft: bron van de rijtijden, meldingen, start, loods en de bestellingen."""
+    return {
+        "source": source,
+        "warnings": warnings,
+        "points": {
+            "start": {**points[0], "address": start_address},
+            "loods": {**points[1], "address": loods_address},
+        },
+        "orders": [{
+            "id": o.id, "name": o.name, "address": o.address, "crates": o.crates, "split": o.split,
+            "label": points[o.loc]["label"], "lat": points[o.loc]["lat"], "lon": points[o.loc]["lon"],
+        } for o in orders],
+    }
+
+
+def _fixed_result(orders, points, travel, p, day_names, trips, source, warnings, start_address, loods_address) -> dict:
+    """Zelf ingedeelde ritten (`trips`, zie plan): controleren en alleen de tijden uitrekenen."""
+    if not isinstance(trips, list) or len(trips) != len(day_names):
+        raise PlanError(f"Geef de ritten voor {len(day_names)} {'dag' if len(day_names) == 1 else 'dagen'}.")
+    index = {o.id: oi for oi, o in enumerate(orders)}
+    seen: set[str] = set()
+    days = []
+    for day in trips:
+        if not isinstance(day, list):
+            raise PlanError("Onbekende indeling van de ritten.")
+        day_trips = []
+        for trip in day:
+            if not isinstance(trip, list):
+                raise PlanError("Onbekende indeling van de ritten.")
+            ids = [str(x) for x in trip]
+            for oid in ids:
+                if oid not in index:
+                    raise PlanError(f"Bestelling {oid} staat in een rit maar niet in de lijst.")
+                if oid in seen:
+                    raise PlanError(f"{orders[index[oid]].name} staat twee keer in de ritten.")
+                seen.add(oid)
+            if ids:  # lege ritten overslaan
+                day_trips.append([index[oid] for oid in ids])
+        days.append(day_trips)
+    missing = [o.name for o in orders if o.id not in seen]
+    if missing:
+        raise PlanError("Nog niet ingedeeld: " + ", ".join(missing) + ".")
+
+    plans = fixed(orders, travel, p, days)
+    many = len(day_names) > 1
+    for name, d in zip(day_names, plans):
+        for nr, trip in enumerate(d["trips"], 1):
+            if trip["load"] > p.capacity:
+                where = f" op {name}" if many else ""
+                warnings.append(f"Rit {nr}{where} heeft {trip['load']} kratten, meer dan {p.capacity}.")
+    scenario = _scenario(plans, day_names, orders, points, p, start_address, loods_address)
+    return {
+        **_base(source, warnings, points, orders, start_address, loods_address),
+        "manual": True,
+        "scenarios": {"nosplit": scenario, "split": scenario},
+        "compare": {
+            "same": True, "saving": 0, "reloads_saved": 0, "ask": [],
+            "message": "Zelf ingedeeld: de planner heeft alleen de tijden uitgerekend.",
         },
     }
 
